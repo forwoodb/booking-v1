@@ -1,26 +1,74 @@
+/*
+ * Global styles, built with Tailwind CSS v4.
+ * Docs: https://tailwindcss.com/docs/installation/framework-guides/nextjs
+ *
+ * Tailwind outputs only the classes the app uses, so the CSS stays a few KB
+ * and can be inlined into the HTML (see `inlineCss` in next.config.ts).
+ */
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/*
+ * Use the operating system's fonts: nothing to download and no layout shift.
+ * See https://web.dev/articles/font-best-practices
+ */
+@theme {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
+@layer base {
+  /* Draw native controls (scrollbars, inputs) in light or dark style.
+     Docs: https://developer.mozilla.org/docs/Web/CSS/color-scheme */
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    color-scheme: light dark;
+  }
+
+  body {
+    @apply bg-white font-sans text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+  }
+
+  /* Pointer cursor for buttons and links. Tailwind v4 resets buttons to the
+     default cursor. Docs: https://tailwindcss.com/docs/upgrade-guide#buttons-use-the-default-cursor */
+  a,
+  button {
+    cursor: pointer;
+  }
+
+  /* A visible focus ring for keyboard users (WCAG 2.4.7). */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-blue-700 dark:outline-blue-300;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/*
+ * Shared classes for buttons and inputs. The colors meet WCAG AA contrast in
+ * light and dark mode, which Lighthouse Accessibility checks.
+ * Docs: https://tailwindcss.com/docs/adding-custom-styles#adding-component-classes
+ */
+@layer components {
+  .muted {
+    @apply text-slate-600 dark:text-slate-400;
+  }
+
+  /* `min-h-10` keeps tap targets above Lighthouse's 24px minimum. */
+  .btn {
+    @apply inline-flex min-h-10 items-center rounded-lg px-4 text-sm font-semibold;
+  }
+  .btn-primary {
+    @apply bg-blue-700 text-white hover:bg-blue-800 dark:bg-blue-400 dark:text-slate-950 dark:hover:bg-blue-300;
+  }
+  .btn-secondary {
+    @apply border border-slate-400 hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-800;
+  }
+  .btn-danger {
+    @apply bg-red-700 text-white hover:bg-red-800 dark:bg-red-400 dark:text-slate-950 dark:hover:bg-red-300;
+  }
+
+  .input {
+    @apply block min-h-10 w-full rounded-lg border border-slate-400 bg-transparent px-3 dark:border-slate-600;
+  }
+  /* A field the server said needs fixing: a red, thicker border. */
+  .input[aria-invalid="true"] {
+    @apply border-2 border-red-700 dark:border-red-400;
+  }
 }

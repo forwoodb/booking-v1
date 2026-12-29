@@ -1,36 +1,44 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Booking
 
-## Getting Started
+Online appointment booking for small businesses, built with Next.js, Better
+Auth and Postgres (Neon).
 
-First, run the development server:
+- **Business owners** sign up (email/password or Google), set their opening
+  hours and services on `/dashboard`, and see and cancel appointments there.
+- **Subscriptions:** a business's booking page is on only while its owner
+  has an active Pro subscription (Stripe, via Better Auth's Stripe plugin),
+  managed on `/billing`.
+- **Customers** book at the owner's public link, `/book/<slug>`, with no
+  account: pick a service, a day and a free time, then enter a name and email.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+## Setup
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+1. Fill in `.env.local`: `DATABASE_URL`, `BETTER_AUTH_SECRET`,
+   `BETTER_AUTH_URL` (e.g. `http://localhost:3000`), `GOOGLE_CLIENT_ID`,
+   `GOOGLE_CLIENT_SECRET`, `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID` (a
+   recurring price), `STRIPE_WEBHOOK_SECRET`, `RESEND_API_KEY`, and
+   `EMAIL_FROM` (e.g. `Booking <hello@yourdomain.com>`), whose domain must be
+   verified in Resend. Without `EMAIL_FROM`, emails only reach your own
+   Resend account's address.
+2. Create Better Auth's tables, including `booking_subscription`:
+   `npx auth@latest migrate --config src/lib/auth.ts`. The app creates its
+   other `booking_*` tables on first use.
+3. `npm run dev`, then open http://localhost:3000.
+4. Stripe reports renewals and cancellations to `/api/auth/stripe/webhook`.
+   Locally, forward them with the Stripe CLI:
+   `stripe listen --forward-to localhost:3000/api/auth/stripe/webhook`
+   and put the `whsec_…` it prints in `STRIPE_WEBHOOK_SECRET`. (A new
+   subscription is recorded on return from Checkout even without this.)
+   Turn on the customer portal once in the Stripe dashboard (Settings →
+   Billing → Customer portal) for "Manage billing".
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+To make someone an admin (for `/admin`), set their `role` to `admin` in the
+`user` table.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## How booking works
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Free times are computed in Postgres (`getFreeSlots` in `src/lib/db.ts`):
+every 30 minutes within opening hours, in the business's time zone, skipping
+past times and times that overlap an appointment. Booking re-checks the time
+inside a transaction with a per-business lock, so two customers can't book
+the same time.
