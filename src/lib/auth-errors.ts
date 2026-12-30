@@ -41,6 +41,10 @@ const MESSAGES: Record<string, string> = {
   slug_taken: "That booking link is already taken. Please choose another.",
   invalid_booking: "Please choose a time and enter your name and email.",
   slot_taken: "Sorry, that time was just booked. Please choose another.",
+  too_far_ahead: "Please choose a day within the next 90 days.",
+  too_many_appointments:
+    "This email already has 3 upcoming appointments here, which is the most allowed.",
+  too_many_bookings: "Too many booking attempts. Please try again in 10 minutes.",
 
   // Billing page (Better Auth's Stripe plugin).
   already_subscribed_plan: "You’re already subscribed to this plan.",

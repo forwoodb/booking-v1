@@ -21,11 +21,23 @@ export function todayIn(timeZone: string) {
   return new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
 }
 
+/** Customers can book up to this many days ahead. */
+export const MAX_DAYS_AHEAD = 90;
+
+/** The last date that can be booked, given today's date (both `YYYY-MM-DD`). */
+export function lastBookableDate(today: string) {
+  const date = new Date(`${today}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + MAX_DAYS_AHEAD);
+  return date.toISOString().slice(0, 10);
+}
+
 /** True for a real calendar date written `YYYY-MM-DD`. */
 export function isDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  // Rejects e.g. 2027-02-31, which `Date` would roll over to March.
-  return new Date(`${value}T00:00:00Z`).toISOString().startsWith(value);
+  const date = new Date(`${value}T00:00:00Z`);
+  // Rejects e.g. 2027-13-45, which isn't a date at all (`toISOString` would
+  // throw), and 2027-02-31, which `Date` would roll over to March.
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value);
 }
 
 /** e.g. "Mon, Jan 4, 9:30 AM", shown in the business's time zone. */

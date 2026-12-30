@@ -35,8 +35,8 @@ export const PLAN = "pro";
 export const auth = betterAuth({
   /*
    * Store users and sessions in our Postgres database, through the same
-   * pool as the rest of the app. Create the tables with
-   * `npx auth@latest migrate` (see README).
+   * pool as the rest of the app. The tables come from
+   * migrations/001_better_auth.sql (see README).
    * Docs: https://www.better-auth.com/docs/adapters/postgresql
    */
   database: pool,
@@ -110,6 +110,15 @@ export const auth = betterAuth({
    * Docs: https://www.better-auth.com/docs/concepts/session-management#cookie-cache
    */
   session: { cookieCache: { enabled: true, maxAge: 5 * 60 } },
+
+  /*
+   * Count sign-in, sign-up and password-reset attempts in the database (the
+   * `rateLimit` table). The default, memory, isn't shared: on Vercel each
+   * server instance would keep its own count and allow extra attempts.
+   * Rate limiting is on in production only (not in `next dev`).
+   * Docs: https://www.better-auth.com/docs/concepts/rate-limit#storage
+   */
+  rateLimit: { storage: "database" },
 
   /*
    * `admin()` adds a `role` to each user ("user" by default, or "admin")

@@ -6,10 +6,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs"
   },
   "dependencies": {
     "@better-auth/stripe": "^1.7.32",
+    "@vercel/functions": "^4.0.9",
     "better-auth": "^1.7.32",
     "next": "16.5.3",
     "pg": "^8.23.1",

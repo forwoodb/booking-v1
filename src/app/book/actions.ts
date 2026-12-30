@@ -10,10 +10,13 @@
  */
 "use server";
 
+import { getIP } from "better-auth/api";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { auth } from "@/lib/auth";
 import * as db from "@/lib/db";
-import { isDate } from "@/lib/time";
+import { isDate, lastBookableDate, todayIn } from "@/lib/time";
 
 /** Reads a trimmed text field from the submitted form. */
 function field(formData: FormData, name: string) {
@@ -39,9 +42,11 @@ export async function bookAppointment(formData: FormData) {
   // Only businesses with an active subscription take bookings.
   if (!business.subscribed) redirect(page);
 
+  const today = todayIn(business.timezone);
   if (
     !Number.isSafeInteger(serviceId) ||
     !isDate(date) ||
+    date < today ||
     Number.isNaN(start.getTime()) ||
     !name ||
     name.length > 100 ||
@@ -52,12 +57,21 @@ export async function bookAppointment(formData: FormData) {
     redirect(retry("invalid_booking"));
   }
 
-  const booked = await db.book(business.id, serviceId, date, start, name, email);
-  if (!booked) redirect(retry("slot_taken"));
+  if (date > lastBookableDate(today)) redirect(retry("too_far_ahead"));
 
-  // Show the confirmation. The page shows the time from `booked`, parsed as
-  // a date, and the service's name from the database.
-  redirect(
-    `${page}?${new URLSearchParams({ service: String(serviceId), booked: start.toISOString() })}`,
-  );
+  /*
+   * Limit attempts per visitor, so a script can't fill the calendar. The IP
+   * address comes from the `x-forwarded-for` header, which Vercel sets itself
+   * (visitors can't fake it there). Better Auth's helper reads it the same
+   * way as for its sign-in limit.
+   * Docs: https://vercel.com/docs/headers/request-headers#x-forwarded-for
+   */
+  const ip = getIP(await headers(), auth.options) ?? "unknown";
+  if (!(await db.allowBookingAttempt(ip))) redirect(retry("too_many_bookings"));
+
+  const result = await db.book(business.id, serviceId, date, start, name, email);
+  if ("error" in result) redirect(retry(result.error));
+
+  // Show the confirmation, which the page looks up by its random token.
+  redirect(`${page}?${new URLSearchParams({ booked: result.token })}`);
 }

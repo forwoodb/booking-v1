@@ -10,10 +10,15 @@
  * `server-only` makes the build fail if this file is ever imported into a
  * Client Component, so the database URL can never reach the browser.
  * Docs: https://nextjs.org/docs/app/guides/server-and-client-boundary
+ *
+ * The tables are created by the SQL files in /migrations: `npm run migrate`.
  */
 import "server-only";
 
+import { attachDatabasePool } from "@vercel/functions";
 import { Pool, type PoolClient } from "pg";
+
+import { MAX_DAYS_AHEAD } from "@/lib/time";
 
 /** A business, owned by one user. Customers book at /book/<slug>. */
 export type Business = {
@@ -47,13 +52,18 @@ export type Appointment = {
  * Business owners' Stripe subscriptions, kept by Better Auth's Stripe
  * plugin (see src/lib/auth.ts). Other apps in the same database use the
  * plugin's default `subscription` table, so this app keeps its own, and a
- * subscription to another app doesn't count here. Create it with
- * `npx auth@latest migrate` (see README).
+ * subscription to another app doesn't count here.
  */
 export const SUBSCRIPTION_TABLE = "booking_subscription";
 
 /** Start times are offered every this many minutes (9:00, 9:30, 10:00…). */
 const SLOT_STEP_MINUTES = 30;
+
+/** Most upcoming appointments one email address can have at a business. */
+const MAX_UPCOMING_PER_EMAIL = 3;
+
+/** Most booking attempts one IP address can make every 10 minutes. */
+const MAX_BOOKING_ATTEMPTS = 10;
 
 /*
  * Keep one pool per server process. In development, Next.js re-runs modules
@@ -75,60 +85,14 @@ function createPool() {
    * Docs: https://node-postgres.com/apis/pool#error
    */
   pool.on("error", (error) => console.error("Postgres pool error:", error));
+  /*
+   * On Vercel, keep an instance awake just long enough to close its idle
+   * connections before it's suspended. Otherwise they'd leak and use up the
+   * database's connection limit. Does nothing elsewhere.
+   * Docs: https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package#database-connection-pool-management
+   */
+  attachDatabasePool(pool);
   return pool;
-}
-
-/*
- * Create the tables the first time a query runs, so there is no separate
- * migration step. The names start with `booking_` so they can't clash with
- * other apps' tables in the same database.
- *
- * Everything hangs off Better Auth's `user` table with ON DELETE CASCADE:
- * deleting a user deletes their business, its services and appointments.
- * The promise is kept so this runs only once per process (unless it fails).
- * Docs: https://www.postgresql.org/docs/current/sql-createtable.html
- *       https://www.postgresql.org/docs/current/ddl-constraints.html#DDL-CONSTRAINTS-FK
- */
-let ready: Promise<unknown> | undefined;
-function ensureTables() {
-  ready ??= pool
-    .query(
-      `CREATE TABLE IF NOT EXISTS booking_businesses (
-        id       SERIAL PRIMARY KEY,
-        owner_id TEXT NOT NULL UNIQUE REFERENCES "user"(id) ON DELETE CASCADE,
-        name     TEXT NOT NULL,
-        slug     TEXT NOT NULL UNIQUE,
-        timezone TEXT NOT NULL,
-        opens    TIME NOT NULL,
-        closes   TIME NOT NULL CHECK (closes > opens),
-        days     INT[] NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS booking_services (
-        id          SERIAL PRIMARY KEY,
-        business_id INT NOT NULL REFERENCES booking_businesses(id) ON DELETE CASCADE,
-        name        TEXT NOT NULL,
-        minutes     INT NOT NULL CHECK (minutes > 0)
-      );
-      CREATE TABLE IF NOT EXISTS booking_appointments (
-        id             SERIAL PRIMARY KEY,
-        business_id    INT NOT NULL REFERENCES booking_businesses(id) ON DELETE CASCADE,
-        service_id     INT NOT NULL REFERENCES booking_services(id) ON DELETE CASCADE,
-        starts_at      TIMESTAMPTZ NOT NULL,
-        ends_at        TIMESTAMPTZ NOT NULL,
-        customer_name  TEXT NOT NULL,
-        customer_email TEXT NOT NULL,
-        created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
-      );
-      CREATE INDEX IF NOT EXISTS booking_appointments_business_time
-        ON booking_appointments (business_id, starts_at);`,
-    )
-    .catch((error) => {
-      // Forget a failed attempt (e.g. the database was briefly unreachable),
-      // so the next request tries again instead of failing forever.
-      ready = undefined;
-      throw error;
-    });
-  return ready;
 }
 
 /*
@@ -153,7 +117,6 @@ const BUSINESS_COLUMNS = `id, name, slug, timezone, opens, closes, days,
 
 /** The user's business, or null if they haven't set one up yet. */
 export async function getBusinessByOwner(userId: string) {
-  await ensureTables();
   const { rows } = await pool.query<Business>(
     `SELECT ${BUSINESS_COLUMNS} FROM booking_businesses WHERE owner_id = $1`,
     [userId],
@@ -163,7 +126,6 @@ export async function getBusinessByOwner(userId: string) {
 
 /** The business with this public booking-page slug, or null. */
 export async function getBusinessBySlug(slug: string) {
-  await ensureTables();
   const { rows } = await pool.query<Business>(
     `SELECT ${BUSINESS_COLUMNS} FROM booking_businesses WHERE slug = $1`,
     [slug],
@@ -181,7 +143,6 @@ export async function saveBusiness(
   userId: string,
   b: Omit<Business, "id" | "subscribed">,
 ) {
-  await ensureTables();
   try {
     await pool.query(
       `INSERT INTO booking_businesses
@@ -204,7 +165,6 @@ export async function saveBusiness(
 
 /** A business's services, in the order they were added. */
 export async function getServices(businessId: number) {
-  await ensureTables();
   const { rows } = await pool.query<Service>(
     "SELECT id, name, minutes FROM booking_services WHERE business_id = $1 ORDER BY id",
     [businessId],
@@ -214,7 +174,6 @@ export async function getServices(businessId: number) {
 
 /** Adds a service to the user's own business. */
 export async function createService(userId: string, name: string, minutes: number) {
-  await ensureTables();
   await pool.query(
     `INSERT INTO booking_services (business_id, name, minutes)
      SELECT id, $2, $3 FROM booking_businesses WHERE owner_id = $1`,
@@ -224,7 +183,6 @@ export async function createService(userId: string, name: string, minutes: numbe
 
 /** Deletes a service (and its appointments) from the user's own business. */
 export async function deleteService(userId: string, id: number) {
-  await ensureTables();
   await pool.query(
     `DELETE FROM booking_services s USING booking_businesses b
      WHERE s.id = $2 AND s.business_id = b.id AND b.owner_id = $1`,
@@ -234,7 +192,6 @@ export async function deleteService(userId: string, id: number) {
 
 /** The user's business's appointments from now on, soonest first. */
 export async function getUpcomingAppointments(userId: string) {
-  await ensureTables();
   const { rows } = await pool.query<Appointment>(
     `SELECT a.id, a.starts_at, s.name AS service, a.customer_name, a.customer_email
        FROM booking_appointments a
@@ -249,7 +206,6 @@ export async function getUpcomingAppointments(userId: string) {
 
 /** Cancels (deletes) an appointment of the user's own business. */
 export async function cancelAppointment(userId: string, id: number) {
-  await ensureTables();
   await pool.query(
     `DELETE FROM booking_appointments a USING booking_businesses b
      WHERE a.id = $2 AND a.business_id = b.id AND b.owner_id = $1`,
@@ -268,7 +224,8 @@ export async function cancelAppointment(userId: string, id: number) {
  * - `generate_series` lists every SLOT_STEP_MINUTES from opening time until
  *   the last start that still ends by closing time.
  *   Docs: https://www.postgresql.org/docs/current/functions-srf.html
- * - Then it drops closed days, times already past, and times that overlap
+ * - Then it drops closed days, days more than MAX_DAYS_AHEAD from today,
+ *   times already past, and times that overlap
  *   an existing appointment (two ranges overlap when each starts before the
  *   other ends).
  *
@@ -280,7 +237,6 @@ export async function getFreeSlots(
   date: string,
   db: Pool | PoolClient = pool,
 ) {
-  await ensureTables();
   const { rows } = await db.query<{ slot: Date }>(
     `SELECT slot
        FROM booking_businesses b
@@ -292,6 +248,7 @@ export async function getFreeSlots(
              make_interval(mins => $4)) AS slot
       WHERE b.id = $1
         AND extract(isodow FROM $3::date) = ANY (b.days)
+        AND $3::date <= (now() AT TIME ZONE b.timezone)::date + $5::int
         AND slot > now()
         AND NOT EXISTS (
               SELECT 1 FROM booking_appointments a
@@ -299,14 +256,56 @@ export async function getFreeSlots(
                  AND a.starts_at < slot + make_interval(mins => s.minutes)
                  AND a.ends_at > slot)
       ORDER BY slot`,
-    [businessId, serviceId, date, SLOT_STEP_MINUTES],
+    [businessId, serviceId, date, SLOT_STEP_MINUTES, MAX_DAYS_AHEAD],
   );
   return rows.map((row) => row.slot);
 }
 
 /**
- * Books an appointment if `start` is still free. Returns false if it isn't
- * (someone else just took it, or the time was never offered).
+ * Counts a booking attempt from an IP address, and returns false if it has
+ * made too many. The count is in the database, so all server instances share
+ * it. Each address's count starts over 10 minutes after its first attempt.
+ *
+ * Expired rows are deleted first, so addresses aren't kept longer than
+ * needed. The insert then adds 1 in a single step, so attempts made at the
+ * same moment are all counted.
+ * Docs: https://www.postgresql.org/docs/current/sql-insert.html#SQL-ON-CONFLICT
+ */
+export async function allowBookingAttempt(ip: string) {
+  await pool.query(
+    "DELETE FROM booking_attempts WHERE started_at < now() - interval '10 minutes'",
+  );
+  const { rows } = await pool.query<{ count: number }>(
+    `INSERT INTO booking_attempts (ip) VALUES ($1)
+     ON CONFLICT (ip) DO UPDATE SET count = booking_attempts.count + 1
+     RETURNING count`,
+    [ip],
+  );
+  return rows[0].count <= MAX_BOOKING_ATTEMPTS;
+}
+
+/**
+ * The appointment with this confirmation token, or null. The token is a
+ * random UUID that only the person who booked is given, so a confirmation
+ * can't be faked or guessed. It's compared as text, because the URL's value
+ * might not be a UUID, which Postgres would reject with an error.
+ */
+export async function getBookedAppointment(businessId: number, token: string) {
+  const { rows } = await pool.query<{ starts_at: Date; service: string }>(
+    `SELECT a.starts_at, s.name AS service
+       FROM booking_appointments a
+       JOIN booking_services s ON s.id = a.service_id
+      WHERE a.business_id = $1 AND a.token::text = $2`,
+    [businessId, token],
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * Books an appointment if `start` is still free. Returns its confirmation
+ * token, or an error code from src/lib/auth-errors.ts: `slot_taken` (someone
+ * else just took it, or the time was never offered) or
+ * `too_many_appointments` (this email already has the most allowed).
  *
  * Two customers could pick the same time at once. To stop both getting it,
  * the check and the insert run in one transaction holding a lock for this
@@ -322,8 +321,7 @@ export async function book(
   start: Date,
   customerName: string,
   customerEmail: string,
-) {
-  await ensureTables();
+): Promise<{ token: string } | { error: "slot_taken" | "too_many_appointments" }> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -337,17 +335,28 @@ export async function book(
     const free = await getFreeSlots(businessId, serviceId, date, client);
     if (!free.some((slot) => slot.getTime() === start.getTime())) {
       await client.query("ROLLBACK");
-      return false;
+      return { error: "slot_taken" };
     }
-    await client.query(
+    // Inside the lock, so bookings made at the same moment can't pass it.
+    const { rows: upcoming } = await client.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM booking_appointments
+        WHERE business_id = $1 AND lower(customer_email) = lower($2) AND ends_at > now()`,
+      [businessId, customerEmail],
+    );
+    if (upcoming[0].count >= MAX_UPCOMING_PER_EMAIL) {
+      await client.query("ROLLBACK");
+      return { error: "too_many_appointments" };
+    }
+    const { rows } = await client.query<{ token: string }>(
       `INSERT INTO booking_appointments
          (business_id, service_id, starts_at, ends_at, customer_name, customer_email)
        SELECT $1, id, $3, $3::timestamptz + make_interval(mins => minutes), $4, $5
-         FROM booking_services WHERE id = $2`,
+         FROM booking_services WHERE id = $2
+       RETURNING token`,
       [businessId, serviceId, start, customerName, customerEmail],
     );
     await client.query("COMMIT");
-    return true;
+    return { token: rows[0].token };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;

@@ -15,7 +15,14 @@ import { notFound } from "next/navigation";
 import { bookAppointment } from "@/app/book/actions";
 import { FormError } from "@/components/FormError";
 import * as db from "@/lib/db";
-import { formatDateTime, formatTime, isDate, todayIn, WEEKDAYS } from "@/lib/time";
+import {
+  formatDateTime,
+  formatTime,
+  isDate,
+  lastBookableDate,
+  todayIn,
+  WEEKDAYS,
+} from "@/lib/time";
 
 type Props = {
   params: Promise<{ slug: string }>;
@@ -35,16 +42,24 @@ export async function BookingPanel({ params, searchParams }: Props) {
   const services = business.subscribed ? await db.getServices(business.id) : [];
   const service = services.find((s) => String(s.id) === query.service);
 
-  // The chosen day, if it's valid and not in the past, else today
-  // (`YYYY-MM-DD` strings compare in date order).
+  // The chosen day, if it's valid and can be booked (not in the past or too
+  // far ahead), else today (`YYYY-MM-DD` strings compare in date order).
   const today = todayIn(tz);
-  const date = isDate(query.date) && query.date >= today ? query.date : today;
+  const lastDate = lastBookableDate(today);
+  const date =
+    isDate(query.date) && query.date >= today && query.date <= lastDate
+      ? query.date
+      : today;
 
   // Free times are only looked up once a service is chosen.
   const slots = service ? await db.getFreeSlots(business.id, service.id, date) : [];
 
-  // Just booked: `?booked=<time>` (see src/app/book/actions.ts).
-  const booked = typeof query.booked === "string" ? new Date(query.booked) : null;
+  // Just booked: `?booked=<token>` (see src/app/book/actions.ts). Null unless
+  // it's a real appointment, so the message can't be faked.
+  const booked =
+    typeof query.booked === "string"
+      ? await db.getBookedAppointment(business.id, query.booked)
+      : null;
 
   const hours = `${business.days.map((d) => WEEKDAYS[d - 1]).join(", ")} · ${business.opens.slice(0, 5)}–${business.closes.slice(0, 5)} (${tz})`;
 
@@ -55,13 +70,13 @@ export async function BookingPanel({ params, searchParams }: Props) {
 
       {/* Confirmation. `role="status"` makes screen readers announce it.
           Docs: https://developer.mozilla.org/docs/Web/Accessibility/ARIA/Roles/status_role */}
-      {booked && service && !Number.isNaN(booked.getTime()) && (
+      {booked && (
         <p
           role="status"
           className="mt-6 rounded-lg border border-green-700 p-4 dark:border-green-400"
         >
-          You’re booked: <strong>{service.name}</strong> on{" "}
-          <strong>{formatDateTime(booked, tz)}</strong>. See you then!
+          You’re booked: <strong>{booked.service}</strong> on{" "}
+          <strong>{formatDateTime(booked.starts_at, tz)}</strong>. See you then!
         </p>
       )}
 
@@ -92,6 +107,7 @@ export async function BookingPanel({ params, searchParams }: Props) {
                 type="date"
                 required
                 min={today}
+                max={lastDate}
                 defaultValue={date}
                 className="input"
               />
