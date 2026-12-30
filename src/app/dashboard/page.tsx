@@ -10,6 +10,7 @@
  * Docs: https://nextjs.org/docs/app/getting-started/caching
  *       https://react.dev/reference/react/Suspense
  */
+
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
