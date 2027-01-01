@@ -32,7 +32,7 @@ export type Business = {
   closes: string;
   /** Open days, ISO numbering: 1 = Monday … 7 = Sunday. */
   days: number[];
-  /** True if the owner has an active Pro subscription, which turns on the booking page. */
+  /** True if the owner's Pro subscription is paid or in its grace period, which turns on the booking page. */
   subscribed: boolean;
 };
 
@@ -55,6 +55,9 @@ export type Appointment = {
  * subscription to another app doesn't count here.
  */
 export const SUBSCRIPTION_TABLE = "booking_subscription";
+
+/** Days a booking page stays on after the owner's renewal payment fails. */
+const GRACE_DAYS = 7;
 
 /** Start times are offered every this many minutes (9:00, 9:30, 10:00…). */
 const SLOT_STEP_MINUTES = 30;
@@ -105,15 +108,52 @@ function createPool() {
  */
 
 /*
- * A business's columns, plus `subscribed`: whether its owner has a
- * subscription Stripe counts as paid ("active", or "trialing" during a free
- * trial). Past-due, canceled and unpaid ones don't count.
+ * Whether a subscription turns the booking page on: Stripe counts it as paid
+ * ("active", or "trialing" during a free trial), or a renewal payment failed
+ * ("past_due") less than GRACE_DAYS ago, so a declined card doesn't turn the
+ * page off at once. Stripe tries to renew when a new period starts, so the
+ * grace period is counted from `periodStart`.
  * Docs: https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
  */
+const GRACE_ENDS = `"periodStart" + interval '${GRACE_DAYS} days'`;
+const IS_SUBSCRIBED = `(status IN ('active', 'trialing')
+  OR (status = 'past_due' AND ${GRACE_ENDS} > now()))`;
+
+/** A business's columns, plus whether its owner is subscribed. */
 const BUSINESS_COLUMNS = `id, name, slug, timezone, opens, closes, days,
   EXISTS (SELECT 1 FROM ${SUBSCRIPTION_TABLE} sub
-           WHERE sub."referenceId" = owner_id
-             AND sub.status IN ('active', 'trialing')) AS subscribed`;
+           WHERE sub."referenceId" = owner_id AND ${IS_SUBSCRIBED}) AS subscribed`;
+
+/** A user's current subscription, as the billing page shows it. */
+export type Subscription = {
+  status: string;
+  /** See IS_SUBSCRIBED above. */
+  subscribed: boolean;
+  periodEnd: Date | null;
+  cancelAt: Date | null;
+  cancelAtPeriodEnd: boolean | null;
+  /** When the booking page turns off, if the payment is late. */
+  graceEnds: Date | null;
+};
+
+/**
+ * The user's subscription, or null if they have none. It includes ones with
+ * a late payment, which still exist in Stripe: the user should pay those,
+ * not start a second one. A working subscription comes first.
+ */
+export async function getSubscription(userId: string) {
+  const { rows } = await pool.query<Subscription>(
+    `SELECT status, ${IS_SUBSCRIBED} AS subscribed, "periodEnd", "cancelAt",
+            "cancelAtPeriodEnd", ${GRACE_ENDS} AS "graceEnds"
+       FROM ${SUBSCRIPTION_TABLE}
+      WHERE "referenceId" = $1
+        AND status IN ('active', 'trialing', 'past_due', 'unpaid', 'paused')
+      ORDER BY subscribed DESC, "periodEnd" DESC NULLS LAST
+      LIMIT 1`,
+    [userId],
+  );
+  return rows[0] ?? null;
+}
 
 /** The user's business, or null if they haven't set one up yet. */
 export async function getBusinessByOwner(userId: string) {

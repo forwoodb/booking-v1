@@ -36,6 +36,9 @@ const MESSAGES: Record<string, string> = {
   you_are_not_allowed_to_update_users: "You don't have permission to do that.",
   you_are_not_allowed_to_delete_users: "You don't have permission to do that.",
 
+  subscription_cancel_failed:
+    "We couldn’t cancel this user’s subscription in Stripe, so they weren’t deleted. Please try again.",
+
   // Dashboard and booking page (our own Server Actions).
   invalid_business: "Please fix the highlighted fields.",
   slug_taken: "That booking link is already taken. Please choose another.",

@@ -16,18 +16,10 @@ import { betterAuth } from "better-auth";
 import { nextCookies } from "better-auth/next-js";
 import { admin } from "better-auth/plugins";
 import { headers } from "next/headers";
-import Stripe from "stripe";
 
+import { cancelSubscriptions, stripeClient, syncSubscription } from "@/lib/billing";
 import { pool, SUBSCRIPTION_TABLE } from "@/lib/db";
 import { sendLinkEmail } from "@/lib/email";
-
-/*
- * Stripe's server SDK, signed in with the secret key (`sk_test_…` while
- * testing). Never import this into a Client Component: `server-only` above
- * stops the build if anyone tries.
- * Docs: https://docs.stripe.com/api/authentication?lang=node
- */
-export const stripeClient = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
 /** The one paid plan. Its name is stored in the `booking_subscription` table. */
 export const PLAN = "pro";
@@ -121,6 +113,16 @@ export const auth = betterAuth({
   rateLimit: { storage: "database" },
 
   /*
+   * Before a user is deleted, cancel their Stripe subscriptions. If that
+   * fails, it throws, and the user isn't deleted. As a database hook, it
+   * covers every way of deleting a user, after the permission checks.
+   * Docs: https://www.better-auth.com/docs/concepts/database#database-hooks
+   */
+  databaseHooks: {
+    user: { delete: { before: (user) => cancelSubscriptions(user.id) } },
+  },
+
+  /*
    * `admin()` adds a `role` to each user ("user" by default, or "admin")
    * and admin-only APIs such as `listUsers`, which check the role on the
    * server.
@@ -153,6 +155,8 @@ export const auth = betterAuth({
         // Docs: https://docs.stripe.com/products-prices/how-products-and-prices-work
         plans: [{ name: PLAN, priceId: process.env.STRIPE_PRICE_ID! }],
       },
+      // Makes Stripe retry an update that couldn't be saved.
+      onEvent: syncSubscription,
       schema: { subscription: { modelName: SUBSCRIPTION_TABLE } },
     }),
     nextCookies(),
@@ -174,28 +178,4 @@ export async function getSession({ fresh = false } = {}) {
     headers: await headers(),
     query: { disableCookieCache: fresh },
   });
-}
-
-/**
- * Cancels a user's Stripe subscriptions at once (not at the end of the
- * period). Used when an admin deletes the user, or Stripe would keep
- * charging someone who no longer exists. A failure is logged, not thrown,
- * so it can't undo the delete.
- * Docs: https://docs.stripe.com/api/subscriptions/cancel
- *       https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
- */
-export async function cancelSubscriptions(userId: string) {
-  const { rows } = await pool.query<{ id: string }>(
-    `SELECT "stripeSubscriptionId" AS id FROM ${SUBSCRIPTION_TABLE}
-      WHERE "referenceId" = $1 AND "stripeSubscriptionId" IS NOT NULL
-        AND status NOT IN ('canceled', 'incomplete_expired')`,
-    [userId],
-  );
-  await Promise.all(
-    rows.map(({ id }) =>
-      stripeClient.subscriptions
-        .cancel(id)
-        .catch((error) => console.error("Stripe cancel failed:", id, error)),
-    ),
-  );
 }

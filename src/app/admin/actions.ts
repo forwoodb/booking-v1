@@ -14,7 +14,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { auth, cancelSubscriptions, getSession } from "@/lib/auth";
+import { auth, getSession } from "@/lib/auth";
 
 /** Reads a trimmed text field from the submitted form. */
 function field(formData: FormData, name: string) {
@@ -78,14 +78,12 @@ export async function updateUser(formData: FormData) {
  * Auth refuses to let admins delete themselves.
  * Docs: https://www.better-auth.com/docs/plugins/admin#remove-user
  *
- * Then cancel their Stripe subscriptions, or Stripe would keep charging a
- * user who no longer exists. This runs only after a successful delete,
- * because `removeUser` throws (and stops here) for non-admins.
+ * Their Stripe subscriptions are cancelled first, by a hook in
+ * src/lib/auth.ts. If that fails, the user isn't deleted and the page says so.
  */
 export async function deleteUser(formData: FormData) {
   const userId = field(formData, "id");
-  await run(async () => {
-    await auth.api.removeUser({ body: { userId }, headers: await headers() });
-    await cancelSubscriptions(userId);
-  });
+  await run(async () =>
+    auth.api.removeUser({ body: { userId }, headers: await headers() }),
+  );
 }

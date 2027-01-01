@@ -8,11 +8,12 @@
  * Docs: https://nextjs.org/docs/app/getting-started/server-and-client-components
  *       https://nextjs.org/docs/app/guides/forms
  */
-import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { manageBilling, subscribe } from "@/app/billing/actions";
-import { auth, getSession } from "@/lib/auth";
+import { PaymentNotice } from "@/components/PaymentNotice";
+import { getSession } from "@/lib/auth";
+import { getSubscription } from "@/lib/db";
 
 export async function BillingStatus() {
   // Protect the page, as the dashboard does (src/components/Dashboard.tsx).
@@ -20,13 +21,11 @@ export async function BillingStatus() {
   if (!session) redirect("/sign-in?next=/billing");
 
   /*
-   * The user's active (or trialing) subscriptions, read from the
-   * `booking_subscription` table that the Stripe webhook keeps up to date.
-   * Docs: https://www.better-auth.com/docs/plugins/stripe#list-active-subscriptions
+   * Read from the `booking_subscription` table, which the Stripe webhook
+   * keeps up to date.
    */
-  const [subscription] = await auth.api.listActiveSubscriptions({
-    headers: await headers(),
-  });
+  const subscription = await getSubscription(session.user.id);
+  const isPaid = ["active", "trialing"].includes(subscription?.status ?? "");
 
   /*
    * A cancelled subscription stays active until it ends. Stripe can mark
@@ -43,11 +42,15 @@ export async function BillingStatus() {
 
   return subscription ? (
     <>
-      <p className="mt-6">
-        You’re on the <strong>Pro</strong> plan.{" "}
-        {date &&
-          (ending ? `It ends on ${date}.` : `It renews on ${date}.`)}
-      </p>
+      {isPaid ? (
+        <p className="mt-6">
+          You’re on the <strong>Pro</strong> plan.{" "}
+          {date &&
+            (ending ? `It ends on ${date}.` : `It renews on ${date}.`)}
+        </p>
+      ) : (
+        <PaymentNotice subscription={subscription} />
+      )}
       <form action={manageBilling} className="mt-4">
         <button type="submit" className="btn btn-secondary">
           Manage billing

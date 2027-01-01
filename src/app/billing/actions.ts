@@ -21,6 +21,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { auth, getSession, PLAN } from "@/lib/auth";
+import { getSubscription } from "@/lib/db";
 
 /**
  * Checks the user is signed in (against the database, not the cookie
@@ -53,8 +54,14 @@ async function goToStripe(
  * `disableRedirect` makes Better Auth return the URL instead of
  * redirecting, so we can redirect from here.
  * Docs: https://www.better-auth.com/docs/plugins/stripe#create-a-subscription
+ *
+ * Someone with a late payment goes to the customer portal to pay it instead.
+ * Better Auth would let them start, and pay for, a second subscription.
  */
 export async function subscribe() {
+  const session = await getSession({ fresh: true });
+  if (session && (await getSubscription(session.user.id))) return manageBilling();
+
   await goToStripe((h) =>
     auth.api.upgradeSubscription({
       body: {

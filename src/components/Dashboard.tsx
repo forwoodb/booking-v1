@@ -13,6 +13,7 @@ import { redirect } from "next/navigation";
 
 import { AppointmentsList } from "@/components/AppointmentsList";
 import { BusinessForm } from "@/components/BusinessForm";
+import { PaymentNotice } from "@/components/PaymentNotice";
 import { ServicesList } from "@/components/ServicesList";
 import { SignOutButton } from "@/components/SignOutButton";
 import { getSession } from "@/lib/auth";
@@ -30,13 +31,14 @@ export async function Dashboard() {
 
   const business = await db.getBusinessByOwner(user.id);
 
-  // Load both lists at the same time rather than one after the other.
-  const [appointments, services] = business
+  // Load these at the same time rather than one after the other.
+  const [appointments, services, subscription] = business
     ? await Promise.all([
         db.getUpcomingAppointments(user.id),
         db.getServices(business.id),
+        db.getSubscription(user.id),
       ])
-    : [[], []];
+    : [[], [], null];
 
   return (
     <>
@@ -71,8 +73,16 @@ export async function Dashboard() {
                 /book/{business.slug}
               </Link>
             </p>
-            {/* The booking page stays off until the owner subscribes. */}
-            {!business.subscribed && (
+            {/* A late payment, or no subscription: the booking page is off
+                until the owner subscribes. */}
+            {subscription && !["active", "trialing"].includes(subscription.status) && (
+              <PaymentNotice subscription={subscription}>
+                <Link href="/billing" className="font-semibold underline">
+                  Go to billing
+                </Link>
+              </PaymentNotice>
+            )}
+            {!subscription && (
               <p className="mt-4 rounded-lg border border-amber-700 p-4 dark:border-amber-400">
                 Your booking page is off.{" "}
                 <Link href="/billing" className="font-semibold underline">
